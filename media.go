@@ -20,6 +20,24 @@ const (
 
 	// VideoFromImage is image-to-video generation.
 	VideoFromImage MediaType = "video_from_img"
+
+	// ImageToImage transforms an input image guided by a prompt.
+	ImageToImage MediaType = "image_to_image"
+
+	// ImageEdit edits (or inpaints) an input image, optionally with a mask.
+	ImageEdit MediaType = "image_edit"
+
+	// ImageVariation produces variations of an input image.
+	ImageVariation MediaType = "image_variation"
+
+	// Upscale increases the resolution of an input image.
+	Upscale MediaType = "upscale"
+
+	// MusicGen is text-to-music generation.
+	MusicGen MediaType = "music_gen"
+
+	// SFX is text-to-sound-effect generation.
+	SFX MediaType = "sfx"
 )
 
 // Provider is the unified interface for all media generation providers.
@@ -60,6 +78,11 @@ type GenerateRequest struct {
 
 	// Config holds provider-specific parameters (voice_id, duration, etc.).
 	Config map[string]any
+
+	// WebhookURL, when set and supported by an async provider, asks the provider
+	// to POST the job result to this URL instead of (or in addition to) being
+	// polled. See [WebhookProvider].
+	WebhookURL string
 }
 
 // GenerateResponse contains the result of a media generation request.

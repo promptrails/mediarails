@@ -13,13 +13,20 @@ import (
 	"github.com/promptrails/mediarails"
 )
 
-const defaultBaseURL = "https://api.stability.ai/v2beta/stable-image/generate/core"
+const (
+	defaultBaseURL    = "https://api.stability.ai/v2beta/stable-image/generate/core"
+	defaultImg2ImgURL = "https://api.stability.ai/v2beta/stable-image/generate/sd3"
+	defaultUpscaleURL = "https://api.stability.ai/v2beta/stable-image/upscale/fast"
+)
 
-// Provider implements mediarails.Provider for Stability AI image generation.
+// Provider implements mediarails.Provider for Stability AI image generation,
+// image-to-image and upscaling.
 type Provider struct {
-	apiKey  string
-	baseURL string
-	client  *http.Client
+	apiKey     string
+	baseURL    string
+	img2imgURL string
+	upscaleURL string
+	client     *http.Client
 }
 
 // Option configures the provider.
@@ -31,12 +38,20 @@ func WithBaseURL(url string) Option { return func(p *Provider) { p.baseURL = url
 // WithHTTPClient sets a custom HTTP client.
 func WithHTTPClient(c *http.Client) Option { return func(p *Provider) { p.client = c } }
 
+// WithImageToImageURL sets a custom image-to-image API URL.
+func WithImageToImageURL(url string) Option { return func(p *Provider) { p.img2imgURL = url } }
+
+// WithUpscaleURL sets a custom upscale API URL.
+func WithUpscaleURL(url string) Option { return func(p *Provider) { p.upscaleURL = url } }
+
 // New creates a new Stability AI provider.
 func New(apiKey string, opts ...Option) *Provider {
 	p := &Provider{
-		apiKey:  apiKey,
-		baseURL: defaultBaseURL,
-		client:  &http.Client{Timeout: 120 * 1e9},
+		apiKey:     apiKey,
+		baseURL:    defaultBaseURL,
+		img2imgURL: defaultImg2ImgURL,
+		upscaleURL: defaultUpscaleURL,
+		client:     &http.Client{Timeout: 120 * 1e9},
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -46,11 +61,18 @@ func New(apiKey string, opts ...Option) *Provider {
 
 func (p *Provider) ID() string { return "stability" }
 func (p *Provider) SupportedTypes() []mediarails.MediaType {
-	return []mediarails.MediaType{mediarails.ImageGen}
+	return []mediarails.MediaType{mediarails.ImageGen, mediarails.ImageToImage, mediarails.Upscale}
 }
 
 // Generate creates an image from a text prompt. Returns decoded PNG bytes synchronously.
 func (p *Provider) Generate(ctx context.Context, req *mediarails.GenerateRequest) (*mediarails.GenerateResponse, error) {
+	switch req.Type {
+	case mediarails.ImageToImage:
+		return p.generateImageToImage(ctx, req)
+	case mediarails.Upscale:
+		return p.generateUpscale(ctx, req)
+	}
+
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
 

@@ -72,8 +72,8 @@ func TestProvider_ID(t *testing.T) {
 func TestProvider_SupportedTypes(t *testing.T) {
 	p := New("key")
 	types := p.SupportedTypes()
-	if len(types) != 1 || types[0] != mediarails.TTS {
-		t.Error("expected [TTS]")
+	if len(types) != 2 || types[0] != mediarails.TTS || types[1] != mediarails.SFX {
+		t.Error("expected [TTS, SFX]")
 	}
 }
 

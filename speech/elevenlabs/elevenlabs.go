@@ -11,12 +11,16 @@ import (
 	"github.com/promptrails/mediarails"
 )
 
-const defaultBaseURL = "https://api.elevenlabs.io/v1/text-to-speech"
+const (
+	defaultBaseURL = "https://api.elevenlabs.io/v1/text-to-speech"
+	defaultSFXURL  = "https://api.elevenlabs.io/v1/sound-generation"
+)
 
-// Provider implements mediarails.Provider for ElevenLabs TTS.
+// Provider implements mediarails.Provider for ElevenLabs TTS and sound effects.
 type Provider struct {
 	apiKey  string
 	baseURL string
+	sfxURL  string
 	client  *http.Client
 }
 
@@ -29,11 +33,15 @@ func WithBaseURL(url string) Option { return func(p *Provider) { p.baseURL = url
 // WithHTTPClient sets a custom HTTP client.
 func WithHTTPClient(c *http.Client) Option { return func(p *Provider) { p.client = c } }
 
+// WithSFXURL sets a custom sound-effects API URL.
+func WithSFXURL(url string) Option { return func(p *Provider) { p.sfxURL = url } }
+
 // New creates a new ElevenLabs provider.
 func New(apiKey string, opts ...Option) *Provider {
 	p := &Provider{
 		apiKey:  apiKey,
 		baseURL: defaultBaseURL,
+		sfxURL:  defaultSFXURL,
 		client:  &http.Client{Timeout: 60 * 1e9},
 	}
 	for _, opt := range opts {
@@ -44,12 +52,16 @@ func New(apiKey string, opts ...Option) *Provider {
 
 func (p *Provider) ID() string { return "elevenlabs" }
 func (p *Provider) SupportedTypes() []mediarails.MediaType {
-	return []mediarails.MediaType{mediarails.TTS}
+	return []mediarails.MediaType{mediarails.TTS, mediarails.SFX}
 }
 
 // Generate produces speech audio from text. Returns audio/mpeg bytes synchronously.
 // Config options: voice_id (required), stability (default 0.5), similarity_boost (default 0.75).
 func (p *Provider) Generate(ctx context.Context, req *mediarails.GenerateRequest) (*mediarails.GenerateResponse, error) {
+	if req.Type == mediarails.SFX {
+		return p.generateSFX(ctx, req)
+	}
+
 	voiceID, _ := req.Config["voice_id"].(string)
 	if voiceID == "" {
 		return nil, fmt.Errorf("elevenlabs: voice_id is required in config")

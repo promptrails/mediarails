@@ -15,9 +15,10 @@ const defaultBaseURL = "https://api.replicate.com/v1/predictions"
 
 // Provider implements mediarails.Provider for Replicate (image + video).
 type Provider struct {
-	apiKey  string
-	baseURL string
-	client  *http.Client
+	apiKey        string
+	baseURL       string
+	webhookSecret string
+	client        *http.Client
 }
 
 // Option configures the provider.
@@ -28,6 +29,10 @@ func WithBaseURL(url string) Option { return func(p *Provider) { p.baseURL = url
 
 // WithHTTPClient sets a custom HTTP client.
 func WithHTTPClient(c *http.Client) Option { return func(p *Provider) { p.client = c } }
+
+// WithWebhookSecret sets the Replicate webhook signing secret ("whsec_..."), so
+// ParseWebhook verifies the signature of incoming callbacks.
+func WithWebhookSecret(secret string) Option { return func(p *Provider) { p.webhookSecret = secret } }
 
 // New creates a new Replicate provider.
 func New(apiKey string, opts ...Option) *Provider {
@@ -60,6 +65,12 @@ func (p *Provider) Generate(ctx context.Context, req *mediarails.GenerateRequest
 		"model": req.Model,
 		"input": input,
 	}
+	// When a webhook is requested, register it and return immediately (async)
+	// instead of blocking for the result.
+	if req.WebhookURL != "" {
+		body["webhook"] = req.WebhookURL
+		body["webhook_events_filter"] = []string{"completed"}
+	}
 
 	jsonBody, _ := json.Marshal(body)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL, bytes.NewReader(jsonBody))
@@ -68,7 +79,9 @@ func (p *Provider) Generate(ctx context.Context, req *mediarails.GenerateRequest
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
-	httpReq.Header.Set("Prefer", "wait")
+	if req.WebhookURL == "" {
+		httpReq.Header.Set("Prefer", "wait") // optimistic sync return when not using a webhook
+	}
 
 	resp, err := p.client.Do(httpReq)
 	if err != nil {

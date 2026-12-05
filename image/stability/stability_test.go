@@ -52,7 +52,7 @@ func TestProvider_ID(t *testing.T) {
 
 func TestProvider_SupportedTypes(t *testing.T) {
 	types := New("k").SupportedTypes()
-	if len(types) != 1 || types[0] != mediarails.ImageGen {
+	if len(types) != 3 || types[0] != mediarails.ImageGen || types[1] != mediarails.ImageToImage || types[2] != mediarails.Upscale {
 		t.Error("wrong types")
 	}
 }
