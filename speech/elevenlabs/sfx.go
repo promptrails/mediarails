@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/promptrails/mediarails"
 )
@@ -15,6 +16,9 @@ import (
 // duration_seconds (float, optional), prompt_influence (float, optional).
 func (p *Provider) generateSFX(ctx context.Context, req *mediarails.GenerateRequest) (*mediarails.GenerateResponse, error) {
 	payload := map[string]any{"text": req.Prompt}
+	if req.Model != "" {
+		payload["model_id"] = req.Model
+	}
 	if v, ok := req.Config["duration_seconds"].(float64); ok {
 		payload["duration_seconds"] = v
 	}
@@ -48,11 +52,19 @@ func (p *Provider) generateSFX(ctx context.Context, req *mediarails.GenerateRequ
 		return nil, &mediarails.APIError{Provider: "elevenlabs", StatusCode: resp.StatusCode, Message: string(respBody)}
 	}
 
+	// SFX billing is reported by the provider in the character-cost header, not
+	// derived from the prompt length; fall back to the prompt length only when
+	// the header is absent.
+	quantity := float64(len(req.Prompt))
+	if v, err := strconv.ParseFloat(resp.Header.Get("character-cost"), 64); err == nil {
+		quantity = v
+	}
+
 	return &mediarails.GenerateResponse{
 		Status:      mediarails.JobCompleted,
 		AssetData:   respBody,
 		ContentType: "audio/mpeg",
-		Usage:       &mediarails.Usage{Unit: "characters", Quantity: float64(len(req.Prompt))},
+		Usage:       &mediarails.Usage{Unit: "characters", Quantity: quantity},
 		Metadata:    map[string]any{"operation": "sfx"},
 	}, nil
 }

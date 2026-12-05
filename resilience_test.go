@@ -17,6 +17,7 @@ type fakeProvider struct {
 	block     time.Duration
 	notAsync  bool   // CheckStatus returns ErrNotAsync (a synchronous provider)
 	jobID     string // when set, Generate returns it as an async JobID
+	genFailed bool   // Generate returns a JobFailed response with a nil error
 }
 
 func (f *fakeProvider) ID() string                  { return f.id }
@@ -32,6 +33,9 @@ func (f *fakeProvider) Generate(ctx context.Context, _ *GenerateRequest) (*Gener
 	}
 	if f.calls <= f.failFirst {
 		return nil, f.failErr
+	}
+	if f.genFailed {
+		return &GenerateResponse{Status: JobFailed, Metadata: map[string]any{"by": f.id}}, nil
 	}
 	return &GenerateResponse{Status: JobCompleted, JobID: f.jobID, Metadata: map[string]any{"by": f.id}}, nil
 }
@@ -187,6 +191,21 @@ func TestFallbackAllFail(t *testing.T) {
 	_, err := p.Generate(context.Background(), &GenerateRequest{Type: TTS})
 	if err == nil || err.Error() != "b-down" {
 		t.Errorf("err = %v, want last error b-down", err)
+	}
+}
+
+func TestFallbackContinuesOnFailedJob(t *testing.T) {
+	// The first provider returns a JobFailed response with a nil error; fallback
+	// must try the next provider, not return the failure as success.
+	bad := &fakeProvider{id: "bad", types: []MediaType{VideoGen}, genFailed: true}
+	good := &fakeProvider{id: "good", types: []MediaType{VideoGen}}
+	p := Fallback(bad, good)
+	resp, err := p.Generate(context.Background(), &GenerateRequest{Type: VideoGen})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if resp.Metadata["by"] != "good" {
+		t.Errorf("should fall over to the next provider, got %+v", resp)
 	}
 }
 

@@ -3,6 +3,7 @@ package elevenlabs
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,30 @@ import (
 
 	"github.com/promptrails/mediarails"
 )
+
+func TestGenerateSFXModelAndUsage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), `"model_id":"sfx_v2"`) {
+			t.Errorf("model_id not forwarded: %s", body)
+		}
+		w.Header().Set("character-cost", "200")
+		w.Header().Set("Content-Type", "audio/mpeg")
+		_, _ = w.Write([]byte("sfx"))
+	}))
+	defer srv.Close()
+
+	p := New("key", WithSFXURL(srv.URL))
+	resp, err := p.Generate(context.Background(), &mediarails.GenerateRequest{
+		Type: mediarails.SFX, Model: "sfx_v2", Prompt: "dog barking",
+	})
+	if err != nil {
+		t.Fatalf("SFX: %v", err)
+	}
+	if resp.Usage == nil || resp.Usage.Quantity != 200 {
+		t.Errorf("usage should come from character-cost header (200), got %+v", resp.Usage)
+	}
+}
 
 func TestGenerateStreamRejectsNonTTS(t *testing.T) {
 	p := New("key")

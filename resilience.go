@@ -251,6 +251,12 @@ func (f *fallbackProvider) Generate(ctx context.Context, req *GenerateRequest) (
 			continue
 		}
 		resp, err := p.Generate(ctx, req)
+		// A provider may report a terminal failure as a JobFailed response with a
+		// nil error (e.g. a synchronous prediction that failed); treat it as a
+		// failure and fall over to the next provider.
+		if err == nil && resp != nil && resp.Status == JobFailed {
+			err = fmt.Errorf("%s: generation failed", p.ID())
+		}
 		if err != nil {
 			lastErr = err
 			continue
