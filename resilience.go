@@ -5,8 +5,27 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"time"
 )
+
+// forwardStream and forwardWebhook delegate an optional capability to the wrapped
+// provider. The wrappers below expose these only through composite types chosen
+// at construction, so a capability check through a wrapper stays accurate.
+func forwardStream(inner Provider, ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
+	return inner.(StreamProvider).GenerateStream(ctx, req)
+}
+
+func forwardWebhook(inner Provider, r *http.Request) (*GenerateResponse, error) {
+	return inner.(WebhookProvider).ParseWebhook(r)
+}
+
+// caps reports which optional capabilities a provider has.
+func caps(p Provider) (stream, webhook bool) {
+	_, stream = p.(StreamProvider)
+	_, webhook = p.(WebhookProvider)
+	return
+}
 
 // APIError is a structured error from a provider's HTTP API, so middleware and
 // callers can react to the status code (for example, retry a 429 or 5xx).
@@ -73,10 +92,15 @@ func (o RetryOptions) withDefaults() RetryOptions {
 // retried, since a partially consumed stream cannot be safely replayed.
 func WithRetry(p Provider, opts RetryOptions) Provider {
 	rp := &retryProvider{Provider: p, opts: opts.withDefaults()}
-	// Only advertise streaming when the wrapped provider streams, so a capability
-	// check (provider.(StreamProvider)) stays accurate through the wrapper.
-	if _, ok := p.(StreamProvider); ok {
-		return &retryStreamProvider{rp}
+	// Advertise an optional capability only when the wrapped provider has it, so
+	// a capability check stays accurate through the wrapper.
+	switch s, w := caps(p); {
+	case s && w:
+		return retryStreamWebhook{rp}
+	case s:
+		return retryStream{rp}
+	case w:
+		return retryWebhook{rp}
 	}
 	return rp
 }
@@ -98,13 +122,29 @@ func (r *retryProvider) CheckStatus(ctx context.Context, jobID string) (*Generat
 	})
 }
 
-// retryStreamProvider adds streaming to retryProvider when the wrapped provider
-// supports it. The stream itself is not retried (a partial stream cannot be
-// safely replayed).
-type retryStreamProvider struct{ *retryProvider }
+// The composites below add streaming and/or webhook capabilities to a
+// retryProvider when the wrapped provider has them. The stream is not retried (a
+// partial stream cannot be replayed) and ParseWebhook forwards unchanged.
+type retryStream struct{ *retryProvider }
 
-func (r *retryStreamProvider) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
-	return r.Provider.(StreamProvider).GenerateStream(ctx, req)
+func (r retryStream) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
+	return forwardStream(r.Provider, ctx, req)
+}
+
+type retryWebhook struct{ *retryProvider }
+
+func (r retryWebhook) ParseWebhook(req *http.Request) (*GenerateResponse, error) {
+	return forwardWebhook(r.Provider, req)
+}
+
+type retryStreamWebhook struct{ *retryProvider }
+
+func (r retryStreamWebhook) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
+	return forwardStream(r.Provider, ctx, req)
+}
+
+func (r retryStreamWebhook) ParseWebhook(req *http.Request) (*GenerateResponse, error) {
+	return forwardWebhook(r.Provider, req)
 }
 
 func retry(ctx context.Context, opts RetryOptions, call func() (*GenerateResponse, error)) (*GenerateResponse, error) {
@@ -157,9 +197,12 @@ func sleep(ctx context.Context, d time.Duration) error {
 func Fallback(providers ...Provider) Provider {
 	fp := &fallbackProvider{providers: providers}
 	// Advertise streaming only when at least one wrapped provider can stream.
+	// Webhooks are not forwarded through a fallback: a callback belongs to the
+	// one provider that created the job (its request body is consumable once),
+	// so parse it against that concrete provider.
 	for _, p := range providers {
 		if _, ok := p.(StreamProvider); ok {
-			return &fallbackStreamProvider{fp}
+			return fallbackStream{fp}
 		}
 	}
 	return fp
@@ -169,11 +212,11 @@ type fallbackProvider struct {
 	providers []Provider
 }
 
-// fallbackStreamProvider adds streaming to fallbackProvider, trying each
+// fallbackStream adds streaming to a fallbackProvider, trying each
 // streaming-capable provider in order.
-type fallbackStreamProvider struct{ *fallbackProvider }
+type fallbackStream struct{ *fallbackProvider }
 
-func (f *fallbackStreamProvider) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
+func (f fallbackStream) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
 	return f.generateStream(ctx, req)
 }
 
@@ -204,11 +247,26 @@ func (f *fallbackProvider) Generate(ctx context.Context, req *GenerateRequest) (
 }
 
 func (f *fallbackProvider) CheckStatus(ctx context.Context, jobID string) (*GenerateResponse, error) {
-	// Status cannot fall over to a different backend; use the first provider.
+	// A job id is owned by whichever provider created it, which is not known here,
+	// so poll each: a synchronous provider reports ErrNotAsync (skip it), the
+	// owner returns the job's status, and a provider that does not know the id
+	// errors (try the next).
 	if len(f.providers) == 0 {
 		return nil, errors.New("mediarails: fallback has no providers")
 	}
-	return f.providers[0].CheckStatus(ctx, jobID)
+	lastErr := error(ErrNotAsync)
+	for _, p := range f.providers {
+		resp, err := p.CheckStatus(ctx, jobID)
+		if errors.Is(err, ErrNotAsync) {
+			continue
+		}
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return resp, nil
+	}
+	return nil, lastErr
 }
 
 func (f *fallbackProvider) generateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
@@ -259,8 +317,13 @@ func supports(p Provider, t MediaType) bool {
 // caller's own context), but the streaming capability is preserved.
 func WithTimeout(p Provider, d time.Duration) Provider {
 	tp := &timeoutProvider{Provider: p, d: d}
-	if _, ok := p.(StreamProvider); ok {
-		return &timeoutStreamProvider{tp}
+	switch s, w := caps(p); {
+	case s && w:
+		return timeoutStreamWebhook{tp}
+	case s:
+		return timeoutStream{tp}
+	case w:
+		return timeoutWebhook{tp}
 	}
 	return tp
 }
@@ -270,12 +333,29 @@ type timeoutProvider struct {
 	d time.Duration
 }
 
-// timeoutStreamProvider preserves streaming through WithTimeout, forwarding the
-// stream under the caller's context (the per-call timeout is not imposed on it).
-type timeoutStreamProvider struct{ *timeoutProvider }
+// The composites below preserve streaming and/or webhook capabilities through
+// WithTimeout. The per-call timeout is not imposed on an open stream (bounded by
+// the caller's context) and ParseWebhook forwards unchanged.
+type timeoutStream struct{ *timeoutProvider }
 
-func (t *timeoutStreamProvider) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
-	return t.Provider.(StreamProvider).GenerateStream(ctx, req)
+func (t timeoutStream) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
+	return forwardStream(t.Provider, ctx, req)
+}
+
+type timeoutWebhook struct{ *timeoutProvider }
+
+func (t timeoutWebhook) ParseWebhook(req *http.Request) (*GenerateResponse, error) {
+	return forwardWebhook(t.Provider, req)
+}
+
+type timeoutStreamWebhook struct{ *timeoutProvider }
+
+func (t timeoutStreamWebhook) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
+	return forwardStream(t.Provider, ctx, req)
+}
+
+func (t timeoutStreamWebhook) ParseWebhook(req *http.Request) (*GenerateResponse, error) {
+	return forwardWebhook(t.Provider, req)
 }
 
 func (t *timeoutProvider) Generate(ctx context.Context, req *GenerateRequest) (*GenerateResponse, error) {

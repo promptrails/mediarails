@@ -3,6 +3,7 @@ package mediarails
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 )
@@ -14,6 +15,7 @@ type fakeProvider struct {
 	failFirst int // fail this many calls, then succeed
 	failErr   error
 	block     time.Duration
+	notAsync  bool // CheckStatus returns ErrNotAsync (a synchronous provider)
 }
 
 func (f *fakeProvider) ID() string                  { return f.id }
@@ -33,11 +35,31 @@ func (f *fakeProvider) Generate(ctx context.Context, _ *GenerateRequest) (*Gener
 	return &GenerateResponse{Status: JobCompleted, Metadata: map[string]any{"by": f.id}}, nil
 }
 func (f *fakeProvider) CheckStatus(context.Context, string) (*GenerateResponse, error) {
+	if f.notAsync {
+		return nil, ErrNotAsync
+	}
 	f.calls++
 	if f.calls <= f.failFirst {
 		return nil, f.failErr
 	}
-	return &GenerateResponse{Status: JobCompleted}, nil
+	return &GenerateResponse{Status: JobCompleted, Metadata: map[string]any{"by": f.id}}, nil
+}
+
+type fakeWebhookProvider struct{ fakeProvider }
+
+func (f *fakeWebhookProvider) ParseWebhook(*http.Request) (*GenerateResponse, error) {
+	return &GenerateResponse{JobID: "wh", Status: JobCompleted}, nil
+}
+
+type fakeStreamWebhook struct{ fakeProvider }
+
+func (f *fakeStreamWebhook) GenerateStream(context.Context, *GenerateRequest) (<-chan StreamChunk, error) {
+	ch := make(chan StreamChunk)
+	close(ch)
+	return ch, nil
+}
+func (f *fakeStreamWebhook) ParseWebhook(*http.Request) (*GenerateResponse, error) {
+	return &GenerateResponse{JobID: "wh"}, nil
 }
 
 var fastRetry = RetryOptions{MaxAttempts: 3, BaseDelay: time.Millisecond, MaxDelay: 2 * time.Millisecond}
@@ -164,6 +186,46 @@ func TestFallbackAllFail(t *testing.T) {
 	_, err := p.Generate(context.Background(), &GenerateRequest{Type: TTS})
 	if err == nil || err.Error() != "b-down" {
 		t.Errorf("err = %v, want last error b-down", err)
+	}
+}
+
+func TestFallbackCheckStatusRoutesToOwner(t *testing.T) {
+	sync := &fakeProvider{id: "sync", types: []MediaType{TTS}, notAsync: true}
+	async := &fakeProvider{id: "async", types: []MediaType{VideoGen}}
+	p := Fallback(sync, async)
+	resp, err := p.CheckStatus(context.Background(), "job1")
+	if err != nil {
+		t.Fatalf("CheckStatus: %v", err)
+	}
+	if resp.Status != JobCompleted || resp.Metadata["by"] != "async" {
+		t.Errorf("status should come from the async provider, got %+v", resp)
+	}
+}
+
+func TestWrapperWebhookCapability(t *testing.T) {
+	w := &fakeWebhookProvider{fakeProvider{id: "w", types: []MediaType{VideoGen}}}
+	for name, got := range map[string]Provider{
+		"retry":   WithRetry(w, fastRetry),
+		"timeout": WithTimeout(w, time.Second),
+	} {
+		wp, ok := got.(WebhookProvider)
+		if !ok {
+			t.Errorf("%s should preserve WebhookProvider", name)
+			continue
+		}
+		if resp, err := wp.ParseWebhook(nil); err != nil || resp.JobID != "wh" {
+			t.Errorf("%s ParseWebhook forward failed: %+v %v", name, resp, err)
+		}
+	}
+
+	// A provider with both capabilities keeps both through a wrapper.
+	sw := &fakeStreamWebhook{fakeProvider{id: "sw", types: []MediaType{TTS}}}
+	g := WithRetry(sw, fastRetry)
+	if _, ok := g.(StreamProvider); !ok {
+		t.Error("stream capability lost on a stream+webhook provider")
+	}
+	if _, ok := g.(WebhookProvider); !ok {
+		t.Error("webhook capability lost on a stream+webhook provider")
 	}
 }
 

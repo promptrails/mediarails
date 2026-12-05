@@ -68,10 +68,17 @@ func (p *Provider) GenerateStream(ctx context.Context, req *mediarails.GenerateR
 	go func() {
 		defer close(ch)
 		defer func() { _ = resp.Body.Close() }()
-		// send delivers a chunk unless the consumer has cancelled; it returns
-		// false if the stream should stop, so the deferred cleanup always runs
-		// (no blocking send on an abandoned channel).
+		// send delivers a chunk, preferring delivery to a consumer that is ready
+		// (so a terminal error after a cancelled read is not lost, and a ready
+		// collector never has a chunk dropped by a both-cases-ready select). It
+		// returns false only when the consumer has abandoned the stream, so the
+		// deferred cleanup always runs instead of blocking on a dead channel.
 		send := func(c mediarails.StreamChunk) bool {
+			select {
+			case ch <- c:
+				return true
+			default:
+			}
 			select {
 			case ch <- c:
 				return true

@@ -62,6 +62,49 @@ func TestGenerateStreamClosesOnCancel(t *testing.T) {
 	}
 }
 
+func TestGenerateStreamCancelSurfacesError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 1000; i++ {
+			_, _ = w.Write([]byte("x"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			time.Sleep(3 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	p := New("key", WithBaseURL(srv.URL))
+	ch, err := p.GenerateStream(ctx, &mediarails.GenerateRequest{
+		Type: mediarails.TTS, Prompt: "x", Config: map[string]any{"voice_id": "v1"},
+	})
+	if err != nil {
+		t.Fatalf("GenerateStream: %v", err)
+	}
+
+	// An active collector must see a terminal error on cancel, not a clean
+	// JobCompleted with truncated audio.
+	errc := make(chan error, 1)
+	go func() {
+		_, e := mediarails.CollectStream(ch, "audio/mpeg")
+		errc <- e
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+
+	select {
+	case e := <-errc:
+		if e == nil {
+			t.Error("a cancelled stream must not be collected as success")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("CollectStream did not return after cancel")
+	}
+}
+
 func TestGenerateErrorIsAPIError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
