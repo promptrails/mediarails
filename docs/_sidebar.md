@@ -1,5 +1,8 @@
 - [Getting Started](getting-started.md)
 - [Providers](providers.md)
 - [Async Jobs](async.md)
+- [Streaming](streaming.md)
+- [Resilience](resilience.md)
+- [Webhooks](webhooks.md)
 - [Error Handling](error-handling.md)
 - [Cost Tracking](cost-tracking.md)

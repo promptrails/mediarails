@@ -96,7 +96,7 @@ func (r *retryProvider) CheckStatus(ctx context.Context, jobID string) (*Generat
 func (r *retryProvider) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
 	sp, ok := r.Provider.(StreamProvider)
 	if !ok {
-		return nil, fmt.Errorf("%s: streaming not supported", r.Provider.ID())
+		return nil, fmt.Errorf("%s: streaming not supported", r.ID())
 	}
 	return sp.GenerateStream(ctx, req)
 }
@@ -128,9 +128,9 @@ func backoff(opts RetryOptions, attempt int) time.Duration {
 	if d > opts.MaxDelay {
 		d = opts.MaxDelay
 	}
-	// Full jitter in [d/2, d]: jitter is scheduling, not security-sensitive.
+	// Full jitter in [d/2, d]: retry scheduling, not security-sensitive.
 	half := d / 2
-	return half + time.Duration(rand.Int64N(int64(half)+1))
+	return half + time.Duration(rand.Int64N(int64(half)+1)) // #nosec G404 -- backoff jitter, not cryptographic
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
@@ -191,7 +191,7 @@ func (f *fallbackProvider) CheckStatus(ctx context.Context, jobID string) (*Gene
 }
 
 func (f *fallbackProvider) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
-	var lastErr error = errors.New("mediarails: fallback has no streaming providers")
+	lastErr := errors.New("mediarails: fallback has no streaming providers")
 	for _, p := range f.providers {
 		sp, ok := p.(StreamProvider)
 		if !ok {
@@ -209,7 +209,7 @@ func (f *fallbackProvider) GenerateStream(ctx context.Context, req *GenerateRequ
 // tryEach runs call over the providers, skipping those that do not support the
 // request type, returning the first success or the last error.
 func (f *fallbackProvider) tryEach(call func(Provider) (*GenerateResponse, error), t MediaType) (*GenerateResponse, error) {
-	var lastErr error = errors.New("mediarails: fallback has no providers")
+	lastErr := errors.New("mediarails: fallback has no providers")
 	for _, p := range f.providers {
 		if t != "" && !supports(p, t) {
 			continue

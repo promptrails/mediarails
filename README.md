@@ -59,6 +59,60 @@ go get github.com/promptrails/mediarails
 | `ImageGen` | Text-to-image |
 | `VideoGen` | Text-to-video |
 | `VideoFromImage` | Image-to-video |
+| `ImageToImage` | Transform an input image by prompt |
+| `ImageEdit` | Edit / inpaint an input image |
+| `ImageVariation` | Variations of an input image |
+| `Upscale` | Increase image resolution |
+| `MusicGen` | Text-to-music |
+| `SFX` | Text-to-sound-effect |
+
+## Streaming
+
+A provider that implements `StreamProvider` streams a generation as it is
+produced (e.g. TTS audio chunks). `CollectStream` drains it into one response:
+
+```go
+if sp, ok := provider.(mediarails.StreamProvider); ok {
+    ch, _ := sp.GenerateStream(ctx, req)
+    for chunk := range ch {
+        if chunk.Err != nil { break }
+        play(chunk.Data) // audio bytes as they arrive
+    }
+}
+```
+
+## Resilience
+
+Wrap any provider for production: retries with exponential backoff + jitter,
+per-call timeouts, and fallback across providers.
+
+```go
+primary := elevenlabs.New(key)
+p := mediarails.Fallback(
+    mediarails.WithRetry(primary, mediarails.RetryOptions{MaxAttempts: 3}),
+    openai.New(key2), // fallback when ElevenLabs is down
+)
+p = mediarails.WithTimeout(p, 30*time.Second)
+```
+
+Retries are driven by `DefaultRetryable` over `APIError` status codes (429/5xx
+retry; 4xx does not). Every `Result` surfaces a structured `*APIError`.
+
+## Async webhooks
+
+Instead of polling, an async provider implementing `WebhookProvider` can POST its
+result to a callback URL:
+
+```go
+resp, _ := provider.Generate(ctx, &mediarails.GenerateRequest{
+    Type: mediarails.VideoGen, Prompt: "...", WebhookURL: "https://me/cb",
+})
+// ...later, in your callback handler:
+done, _ := provider.(mediarails.WebhookProvider).ParseWebhook(r)
+```
+
+The Replicate provider verifies the standard-webhooks (svix) signature when a
+secret is set via `replicate.WithWebhookSecret`.
 
 ## Documentation
 
@@ -67,6 +121,9 @@ go get github.com/promptrails/mediarails
 | [Getting Started](docs/getting-started.md) | Installation and quick start |
 | [Providers](docs/providers.md) | All providers with config |
 | [Async Jobs](docs/async.md) | Polling and WaitForCompletion |
+| [Streaming](docs/streaming.md) | Streaming generation (TTS) |
+| [Resilience](docs/resilience.md) | Retries, fallback, timeouts |
+| [Webhooks](docs/webhooks.md) | Async results via callback |
 
 Full docs: [promptrails.github.io/mediarails](https://promptrails.github.io/mediarails)
 
