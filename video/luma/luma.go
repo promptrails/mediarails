@@ -84,7 +84,7 @@ func (p *Provider) Generate(ctx context.Context, req *mediarails.GenerateRequest
 
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return nil, fmt.Errorf("luma: API error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, &mediarails.APIError{Provider: "luma", StatusCode: resp.StatusCode, Message: string(respBody)}
 	}
 
 	var result struct {

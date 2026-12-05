@@ -42,6 +42,38 @@ func (f *fakeProvider) CheckStatus(context.Context, string) (*GenerateResponse, 
 
 var fastRetry = RetryOptions{MaxAttempts: 3, BaseDelay: time.Millisecond, MaxDelay: 2 * time.Millisecond}
 
+type fakeStreamProvider struct{ fakeProvider }
+
+func (f *fakeStreamProvider) GenerateStream(context.Context, *GenerateRequest) (<-chan StreamChunk, error) {
+	ch := make(chan StreamChunk)
+	close(ch)
+	return ch, nil
+}
+
+func TestWrapperStreamCapability(t *testing.T) {
+	plain := &fakeProvider{id: "p", types: []MediaType{TTS}}
+	for name, got := range map[string]Provider{
+		"retry":    WithRetry(plain, fastRetry),
+		"fallback": Fallback(plain),
+		"timeout":  WithTimeout(plain, time.Second),
+	} {
+		if _, ok := got.(StreamProvider); ok {
+			t.Errorf("%s wrapping a non-streaming provider must not claim StreamProvider", name)
+		}
+	}
+
+	s := &fakeStreamProvider{fakeProvider{id: "s", types: []MediaType{TTS}}}
+	for name, got := range map[string]Provider{
+		"retry":    WithRetry(s, fastRetry),
+		"fallback": Fallback(s),
+		"timeout":  WithTimeout(s, time.Second),
+	} {
+		if _, ok := got.(StreamProvider); !ok {
+			t.Errorf("%s wrapping a streaming provider must preserve StreamProvider", name)
+		}
+	}
+}
+
 func TestDefaultRetryable(t *testing.T) {
 	cases := []struct {
 		err  error

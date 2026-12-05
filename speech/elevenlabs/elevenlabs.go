@@ -110,7 +110,7 @@ func (p *Provider) Generate(ctx context.Context, req *mediarails.GenerateRequest
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("elevenlabs: API error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, &mediarails.APIError{Provider: "elevenlabs", StatusCode: resp.StatusCode, Message: string(respBody)}
 	}
 
 	return &mediarails.GenerateResponse{

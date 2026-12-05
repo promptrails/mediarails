@@ -16,6 +16,9 @@ import (
 // carries character usage. The caller ranges over the returned channel until it
 // closes; a terminal error arrives as a chunk with Err set.
 func (p *Provider) GenerateStream(ctx context.Context, req *mediarails.GenerateRequest) (<-chan mediarails.StreamChunk, error) {
+	if req.Type != "" && req.Type != mediarails.TTS {
+		return nil, &mediarails.APIError{Provider: "elevenlabs", StatusCode: http.StatusBadRequest, Message: fmt.Sprintf("streaming supports only TTS, not %s", req.Type)}
+	}
 	voiceID, _ := req.Config["voice_id"].(string)
 	if voiceID == "" {
 		return nil, &mediarails.APIError{Provider: "elevenlabs", StatusCode: http.StatusBadRequest, Message: "voice_id is required in config"}
@@ -65,25 +68,33 @@ func (p *Provider) GenerateStream(ctx context.Context, req *mediarails.GenerateR
 	go func() {
 		defer close(ch)
 		defer func() { _ = resp.Body.Close() }()
+		// send delivers a chunk unless the consumer has cancelled; it returns
+		// false if the stream should stop, so the deferred cleanup always runs
+		// (no blocking send on an abandoned channel).
+		send := func(c mediarails.StreamChunk) bool {
+			select {
+			case ch <- c:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
 		buf := make([]byte, 16*1024)
 		for {
 			n, err := resp.Body.Read(buf)
 			if n > 0 {
 				chunk := make([]byte, n)
 				copy(chunk, buf[:n])
-				select {
-				case ch <- mediarails.StreamChunk{Data: chunk}:
-				case <-ctx.Done():
-					ch <- mediarails.StreamChunk{Err: ctx.Err()}
+				if !send(mediarails.StreamChunk{Data: chunk}) {
 					return
 				}
 			}
 			if err == io.EOF {
-				ch <- mediarails.StreamChunk{Usage: &mediarails.Usage{Unit: "characters", Quantity: float64(len(req.Prompt))}}
+				send(mediarails.StreamChunk{Usage: &mediarails.Usage{Unit: "characters", Quantity: float64(len(req.Prompt))}})
 				return
 			}
 			if err != nil {
-				ch <- mediarails.StreamChunk{Err: err}
+				send(mediarails.StreamChunk{Err: err})
 				return
 			}
 		}

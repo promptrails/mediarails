@@ -7,9 +7,80 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/promptrails/mediarails"
 )
+
+func TestGenerateStreamRejectsNonTTS(t *testing.T) {
+	p := New("key")
+	_, err := p.GenerateStream(context.Background(), &mediarails.GenerateRequest{
+		Type: mediarails.SFX, Config: map[string]any{"voice_id": "v1"},
+	})
+	var apiErr *mediarails.APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+		t.Errorf("SFX via stream should be a 400 APIError, got %v", err)
+	}
+}
+
+func TestGenerateStreamClosesOnCancel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 1000; i++ {
+			_, _ = w.Write([]byte("x"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	p := New("key", WithBaseURL(srv.URL))
+	ch, err := p.GenerateStream(ctx, &mediarails.GenerateRequest{
+		Type: mediarails.TTS, Prompt: "x", Config: map[string]any{"voice_id": "v1"},
+	})
+	if err != nil {
+		t.Fatalf("GenerateStream: %v", err)
+	}
+	<-ch     // consume one chunk
+	cancel() // abandon the stream
+
+	// The producer goroutine must stop and close the channel, not block on a send.
+	done := make(chan struct{})
+	go func() {
+		for range ch {
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stream did not close after cancel — goroutine/body leak")
+	}
+}
+
+func TestGenerateErrorIsAPIError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("unauthorized"))
+	}))
+	defer srv.Close()
+
+	p := New("key", WithBaseURL(srv.URL))
+	_, err := p.Generate(context.Background(), &mediarails.GenerateRequest{
+		Type: mediarails.TTS, Prompt: "x", Config: map[string]any{"voice_id": "v1"},
+	})
+	var apiErr *mediarails.APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("want 401 APIError, got %v", err)
+	}
+	if mediarails.DefaultRetryable(err) {
+		t.Error("a 401 must not be retryable")
+	}
+}
 
 func TestGenerateStream(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

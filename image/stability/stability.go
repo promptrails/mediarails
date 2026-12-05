@@ -102,7 +102,7 @@ func (p *Provider) Generate(ctx context.Context, req *mediarails.GenerateRequest
 
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("stability: API error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, &mediarails.APIError{Provider: "stability", StatusCode: resp.StatusCode, Message: string(respBody)}
 	}
 
 	// Response contains base64-encoded image

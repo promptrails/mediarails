@@ -78,7 +78,7 @@ func (p *Provider) generateTTS(ctx context.Context, req *mediarails.GenerateRequ
 
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("deepgram: API error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, &mediarails.APIError{Provider: "deepgram", StatusCode: resp.StatusCode, Message: string(respBody)}
 	}
 
 	return &mediarails.GenerateResponse{
@@ -125,7 +125,7 @@ func (p *Provider) generateSTT(ctx context.Context, req *mediarails.GenerateRequ
 
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("deepgram: API error (status %d): %s", resp.StatusCode, string(respBody))
+		return nil, &mediarails.APIError{Provider: "deepgram", StatusCode: resp.StatusCode, Message: string(respBody)}
 	}
 
 	var result struct {

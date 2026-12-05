@@ -72,7 +72,13 @@ func (o RetryOptions) withDefaults() RetryOptions {
 // exponential backoff and jitter. Streaming (GenerateStream) is forwarded but not
 // retried, since a partially consumed stream cannot be safely replayed.
 func WithRetry(p Provider, opts RetryOptions) Provider {
-	return &retryProvider{Provider: p, opts: opts.withDefaults()}
+	rp := &retryProvider{Provider: p, opts: opts.withDefaults()}
+	// Only advertise streaming when the wrapped provider streams, so a capability
+	// check (provider.(StreamProvider)) stays accurate through the wrapper.
+	if _, ok := p.(StreamProvider); ok {
+		return &retryStreamProvider{rp}
+	}
+	return rp
 }
 
 type retryProvider struct {
@@ -92,13 +98,13 @@ func (r *retryProvider) CheckStatus(ctx context.Context, jobID string) (*Generat
 	})
 }
 
-// GenerateStream forwards to the inner provider's stream once, without retrying.
-func (r *retryProvider) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
-	sp, ok := r.Provider.(StreamProvider)
-	if !ok {
-		return nil, fmt.Errorf("%s: streaming not supported", r.ID())
-	}
-	return sp.GenerateStream(ctx, req)
+// retryStreamProvider adds streaming to retryProvider when the wrapped provider
+// supports it. The stream itself is not retried (a partial stream cannot be
+// safely replayed).
+type retryStreamProvider struct{ *retryProvider }
+
+func (r *retryStreamProvider) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
+	return r.Provider.(StreamProvider).GenerateStream(ctx, req)
 }
 
 func retry(ctx context.Context, opts RetryOptions, call func() (*GenerateResponse, error)) (*GenerateResponse, error) {
@@ -149,11 +155,26 @@ func sleep(ctx context.Context, d time.Duration) error {
 // returned. It is the natural partner of [WithRetry]: retry a provider, then fall
 // back to the next.
 func Fallback(providers ...Provider) Provider {
-	return &fallbackProvider{providers: providers}
+	fp := &fallbackProvider{providers: providers}
+	// Advertise streaming only when at least one wrapped provider can stream.
+	for _, p := range providers {
+		if _, ok := p.(StreamProvider); ok {
+			return &fallbackStreamProvider{fp}
+		}
+	}
+	return fp
 }
 
 type fallbackProvider struct {
 	providers []Provider
+}
+
+// fallbackStreamProvider adds streaming to fallbackProvider, trying each
+// streaming-capable provider in order.
+type fallbackStreamProvider struct{ *fallbackProvider }
+
+func (f *fallbackStreamProvider) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
+	return f.generateStream(ctx, req)
 }
 
 func (f *fallbackProvider) ID() string {
@@ -190,7 +211,7 @@ func (f *fallbackProvider) CheckStatus(ctx context.Context, jobID string) (*Gene
 	return f.providers[0].CheckStatus(ctx, jobID)
 }
 
-func (f *fallbackProvider) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
+func (f *fallbackProvider) generateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
 	lastErr := errors.New("mediarails: fallback has no streaming providers")
 	for _, p := range f.providers {
 		sp, ok := p.(StreamProvider)
@@ -233,14 +254,28 @@ func supports(p Provider, t MediaType) bool {
 }
 
 // WithTimeout wraps a provider so each Generate/CheckStatus call is bounded by d
-// (a per-call context deadline), independent of the caller's own context.
+// (a per-call context deadline), independent of the caller's own context. The
+// timeout is not applied to GenerateStream (an open stream is bounded by the
+// caller's own context), but the streaming capability is preserved.
 func WithTimeout(p Provider, d time.Duration) Provider {
-	return &timeoutProvider{Provider: p, d: d}
+	tp := &timeoutProvider{Provider: p, d: d}
+	if _, ok := p.(StreamProvider); ok {
+		return &timeoutStreamProvider{tp}
+	}
+	return tp
 }
 
 type timeoutProvider struct {
 	Provider
 	d time.Duration
+}
+
+// timeoutStreamProvider preserves streaming through WithTimeout, forwarding the
+// stream under the caller's context (the per-call timeout is not imposed on it).
+type timeoutStreamProvider struct{ *timeoutProvider }
+
+func (t *timeoutStreamProvider) GenerateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
+	return t.Provider.(StreamProvider).GenerateStream(ctx, req)
 }
 
 func (t *timeoutProvider) Generate(ctx context.Context, req *GenerateRequest) (*GenerateResponse, error) {
