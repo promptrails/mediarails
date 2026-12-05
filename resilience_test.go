@@ -15,7 +15,8 @@ type fakeProvider struct {
 	failFirst int // fail this many calls, then succeed
 	failErr   error
 	block     time.Duration
-	notAsync  bool // CheckStatus returns ErrNotAsync (a synchronous provider)
+	notAsync  bool   // CheckStatus returns ErrNotAsync (a synchronous provider)
+	jobID     string // when set, Generate returns it as an async JobID
 }
 
 func (f *fakeProvider) ID() string                  { return f.id }
@@ -32,7 +33,7 @@ func (f *fakeProvider) Generate(ctx context.Context, _ *GenerateRequest) (*Gener
 	if f.calls <= f.failFirst {
 		return nil, f.failErr
 	}
-	return &GenerateResponse{Status: JobCompleted, Metadata: map[string]any{"by": f.id}}, nil
+	return &GenerateResponse{Status: JobCompleted, JobID: f.jobID, Metadata: map[string]any{"by": f.id}}, nil
 }
 func (f *fakeProvider) CheckStatus(context.Context, string) (*GenerateResponse, error) {
 	if f.notAsync {
@@ -190,10 +191,22 @@ func TestFallbackAllFail(t *testing.T) {
 }
 
 func TestFallbackCheckStatusRoutesToOwner(t *testing.T) {
+	// sync (index 0) does not support VideoGen and is skipped at Generate; async
+	// (index 1) creates the job. CheckStatus must route back to async, not poll
+	// the first provider.
 	sync := &fakeProvider{id: "sync", types: []MediaType{TTS}, notAsync: true}
-	async := &fakeProvider{id: "async", types: []MediaType{VideoGen}}
+	async := &fakeProvider{id: "async", types: []MediaType{VideoGen}, jobID: "j1"}
 	p := Fallback(sync, async)
-	resp, err := p.CheckStatus(context.Background(), "job1")
+
+	gen, err := p.Generate(context.Background(), &GenerateRequest{Type: VideoGen})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if gen.JobID != "1:j1" {
+		t.Errorf("job id = %q, want it tagged with the owner (1:j1)", gen.JobID)
+	}
+
+	resp, err := p.CheckStatus(context.Background(), gen.JobID)
 	if err != nil {
 		t.Fatalf("CheckStatus: %v", err)
 	}
@@ -242,7 +255,7 @@ func TestCollectStream(t *testing.T) {
 	ch := make(chan StreamChunk, 4)
 	ch <- StreamChunk{Data: []byte("abc")}
 	ch <- StreamChunk{Data: []byte("def")}
-	ch <- StreamChunk{Text: "hello", Usage: &Usage{Unit: "characters", Quantity: 5}}
+	ch <- StreamChunk{Text: "hello", Done: true, Usage: &Usage{Unit: "characters", Quantity: 5}}
 	close(ch)
 	resp, err := CollectStream(ch, "audio/mpeg")
 	if err != nil {
@@ -263,5 +276,16 @@ func TestCollectStreamError(t *testing.T) {
 	close(ch)
 	if _, err := CollectStream(ch, "audio/mpeg"); err == nil {
 		t.Error("expected the stream error")
+	}
+}
+
+func TestCollectStreamTruncated(t *testing.T) {
+	// Channel closes with neither a Done marker nor an Err (e.g. cancelled while
+	// the consumer was busy): must be reported as an error, not a success.
+	ch := make(chan StreamChunk, 1)
+	ch <- StreamChunk{Data: []byte("partial")}
+	close(ch)
+	if _, err := CollectStream(ch, "audio/mpeg"); err == nil {
+		t.Error("a stream that ends without a Done marker must not be a success")
 	}
 }

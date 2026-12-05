@@ -1,6 +1,9 @@
 package mediarails
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // StreamChunk is one piece of a streamed generation. For TTS it carries audio
 // bytes in Data; for streaming STT it carries a transcript delta in Text. The
@@ -14,6 +17,11 @@ type StreamChunk struct {
 
 	// Usage, when set (typically on the last chunk), carries metering.
 	Usage *Usage
+
+	// Done marks the final chunk of a successful stream. A stream that closes
+	// without a Done chunk (and without an Err) was truncated; [CollectStream]
+	// reports that as an error rather than a successful partial result.
+	Done bool
 
 	// Err, when non-nil, is a terminal error; no further chunks follow.
 	Err error
@@ -44,6 +52,7 @@ func CollectStream(ch <-chan StreamChunk, contentType string) (*GenerateResponse
 	resp := &GenerateResponse{Status: JobCompleted, ContentType: contentType}
 	var data []byte
 	var text []byte
+	done := false
 	for chunk := range ch {
 		if chunk.Err != nil {
 			return nil, chunk.Err
@@ -57,6 +66,15 @@ func CollectStream(ch <-chan StreamChunk, contentType string) (*GenerateResponse
 		if chunk.Usage != nil {
 			resp.Usage = chunk.Usage
 		}
+		if chunk.Done {
+			done = true
+		}
+	}
+	// A stream that ends without a Done marker (and without an Err) was cut short
+	// — e.g. the context was cancelled mid-stream. Report it rather than returning
+	// a truncated asset as a success.
+	if !done {
+		return nil, errors.New("mediarails: stream ended before completion (truncated)")
 	}
 	resp.AssetData = data
 	resp.TextOutput = string(text)

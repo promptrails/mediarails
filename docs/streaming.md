@@ -38,8 +38,10 @@ for chunk := range ch {
 ```
 
 A `StreamChunk` carries audio bytes in `Data`, a transcript delta in `Text`, and
-optionally `Usage` on the last chunk. The channel closes when the stream ends;
-the implementation stops when `ctx` is cancelled.
+optionally `Usage` on the last chunk. A **successful** stream ends with a chunk
+whose `Done` is true; a channel that closes without a `Done` chunk (and without
+an `Err`) was truncated — e.g. the context was cancelled mid-stream. The
+implementation stops when `ctx` is cancelled.
 
 ## Collecting a stream
 

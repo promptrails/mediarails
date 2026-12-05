@@ -97,7 +97,7 @@ func (p *Provider) GenerateStream(ctx context.Context, req *mediarails.GenerateR
 				}
 			}
 			if err == io.EOF {
-				send(mediarails.StreamChunk{Usage: &mediarails.Usage{Unit: "characters", Quantity: float64(len(req.Prompt))}})
+				send(mediarails.StreamChunk{Done: true, Usage: &mediarails.Usage{Unit: "characters", Quantity: float64(len(req.Prompt))}})
 				return
 			}
 			if err != nil {

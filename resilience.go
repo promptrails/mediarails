@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -243,30 +245,53 @@ func (f *fallbackProvider) SupportedTypes() []MediaType {
 }
 
 func (f *fallbackProvider) Generate(ctx context.Context, req *GenerateRequest) (*GenerateResponse, error) {
-	return f.tryEach(func(p Provider) (*GenerateResponse, error) { return p.Generate(ctx, req) }, req.Type)
-}
-
-func (f *fallbackProvider) CheckStatus(ctx context.Context, jobID string) (*GenerateResponse, error) {
-	// A job id is owned by whichever provider created it, which is not known here,
-	// so poll each: a synchronous provider reports ErrNotAsync (skip it), the
-	// owner returns the job's status, and a provider that does not know the id
-	// errors (try the next).
-	if len(f.providers) == 0 {
-		return nil, errors.New("mediarails: fallback has no providers")
-	}
-	lastErr := error(ErrNotAsync)
-	for _, p := range f.providers {
-		resp, err := p.CheckStatus(ctx, jobID)
-		if errors.Is(err, ErrNotAsync) {
+	lastErr := errors.New("mediarails: fallback has no providers")
+	for i, p := range f.providers {
+		if req.Type != "" && !supports(p, req.Type) {
 			continue
 		}
+		resp, err := p.Generate(ctx, req)
 		if err != nil {
 			lastErr = err
 			continue
 		}
+		// Tag an async job with the index of the provider that created it, so
+		// CheckStatus/WaitForCompletion route back to that owner rather than
+		// guessing (a wrong provider may read a 404 as "still processing").
+		if resp != nil && resp.JobID != "" {
+			resp.JobID = fmt.Sprintf("%d:%s", i, resp.JobID)
+		}
 		return resp, nil
 	}
 	return nil, lastErr
+}
+
+func (f *fallbackProvider) CheckStatus(ctx context.Context, jobID string) (*GenerateResponse, error) {
+	i, realID, ok := splitOwner(jobID)
+	if !ok || i >= len(f.providers) {
+		return nil, fmt.Errorf("mediarails: %q is not a fallback job id", jobID)
+	}
+	resp, err := f.providers[i].CheckStatus(ctx, realID)
+	if err != nil {
+		return nil, err
+	}
+	if resp != nil && resp.JobID != "" {
+		resp.JobID = fmt.Sprintf("%d:%s", i, resp.JobID) // keep the tag stable across polls
+	}
+	return resp, nil
+}
+
+// splitOwner parses a "<index>:<realID>" fallback job id.
+func splitOwner(jobID string) (index int, realID string, ok bool) {
+	colon := strings.IndexByte(jobID, ':')
+	if colon <= 0 {
+		return 0, "", false
+	}
+	i, err := strconv.Atoi(jobID[:colon])
+	if err != nil || i < 0 {
+		return 0, "", false
+	}
+	return i, jobID[colon+1:], true
 }
 
 func (f *fallbackProvider) generateStream(ctx context.Context, req *GenerateRequest) (<-chan StreamChunk, error) {
@@ -279,23 +304,6 @@ func (f *fallbackProvider) generateStream(ctx context.Context, req *GenerateRequ
 		ch, err := sp.GenerateStream(ctx, req)
 		if err == nil {
 			return ch, nil
-		}
-		lastErr = err
-	}
-	return nil, lastErr
-}
-
-// tryEach runs call over the providers, skipping those that do not support the
-// request type, returning the first success or the last error.
-func (f *fallbackProvider) tryEach(call func(Provider) (*GenerateResponse, error), t MediaType) (*GenerateResponse, error) {
-	lastErr := errors.New("mediarails: fallback has no providers")
-	for _, p := range f.providers {
-		if t != "" && !supports(p, t) {
-			continue
-		}
-		resp, err := call(p)
-		if err == nil {
-			return resp, nil
 		}
 		lastErr = err
 	}
